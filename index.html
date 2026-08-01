@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="PDF暗記" />
 
-  <link rel="stylesheet" href="./style.css?v=33" />
+  <link rel="stylesheet" href="./style.css?v=34" />
 </head>
 <body>
   <div id="app">
@@ -23,7 +23,7 @@
       <header class="home-header">
         <h1>PDF暗記アプリ</h1>
         <div class="app-version-row">
-          <p class="app-version">Ver 3.1</p>
+          <p class="app-version">Ver 3.2</p>
           <button id="checkUpdateBtn" type="button" class="version-link-btn">
             更新を確認
           </button>
@@ -41,8 +41,18 @@
           PDFを開く
         </label>
 
-        <button id="clearHistoryBtn" type="button" class="secondary-btn">
-          履歴を削除
+        <label class="secondary-btn backup-restore-btn">
+          <input
+            id="backupFileInput"
+            type="file"
+            accept=".pdfmask,application/x-pdf-mask-backup"
+            hidden
+          />
+          バックアップを復元
+        </label>
+
+        <button id="clearHistoryBtn" type="button" class="secondary-btn destructive-btn">
+          すべての教材を削除
         </button>
       </div>
 
@@ -54,6 +64,47 @@
     </section>
 
     <section id="viewerScreen" class="screen">
+      <aside id="navigatorSidebar" class="navigator-sidebar" aria-hidden="true">
+        <header class="navigator-header">
+          <div>
+            <h2>ページナビゲーション</h2>
+            <p>目次やサムネイルから移動できます</p>
+          </div>
+          <button id="sidebarCloseBtn" type="button" class="navigator-close-btn" aria-label="サイドバーを閉じる">×</button>
+        </header>
+
+        <div id="navigatorContent" class="navigator-content">
+          <section class="navigator-section quick-jump-section">
+            <h3>ページへ移動</h3>
+            <div class="quick-jump-row">
+              <input id="pageJumpInput" type="number" min="1" inputmode="numeric" aria-label="移動先ページ" />
+              <button id="pageJumpBtn" type="button">移動</button>
+            </div>
+          </section>
+
+          <section class="navigator-section">
+            <div class="navigator-section-heading">
+              <h3>マイ目次</h3>
+              <button id="addIndexBtn" type="button">現在ページを追加</button>
+            </div>
+            <p id="customIndexEmpty" class="navigator-empty">まだ登録がありません</p>
+            <div id="customIndexList" class="navigator-link-list"></div>
+          </section>
+
+          <section class="navigator-section">
+            <h3>PDF目次</h3>
+            <p id="pdfOutlineEmpty" class="navigator-empty">目次を確認中...</p>
+            <div id="pdfOutlineList" class="navigator-link-list"></div>
+          </section>
+
+          <section class="navigator-section thumbnail-section">
+            <h3>全ページ</h3>
+            <div id="thumbnailList" class="thumbnail-list"></div>
+          </section>
+        </div>
+      </aside>
+      <button id="sidebarBackdrop" type="button" class="sidebar-backdrop" aria-label="サイドバーを閉じる"></button>
+
       <header class="viewer-header">
         <div class="viewer-header-row">
           <button id="backBtn" type="button" class="header-btn">戻る</button>
@@ -62,6 +113,8 @@
             <div id="docTitle" class="doc-title">-</div>
             <div id="pageInfo" class="page-info">0 / 0</div>
           </div>
+
+          <button id="sidebarToggleBtn" type="button" class="header-btn navigator-toggle-btn">目次</button>
         </div>
       </header>
 
@@ -183,6 +236,6 @@
     </section>
   </div>
 
-  <script type="module" src="./app.js?v=33"></script>
+  <script type="module" src="./app.js?v=34"></script>
 </body>
 </html>

@@ -42,8 +42,9 @@ export function createEmptyDocState({ id, name, size, lastModified }) {
     totalPages: 0,
     lastPage: 1,
     pages: {},
+    indexEntries: [],
     favorite: false,
-    schemaVersion: 31
+    schemaVersion: 32
   };
 }
 
@@ -75,7 +76,20 @@ export function migrateDocShape(doc) {
     doc.favorite = false;
   }
 
+  if (!Array.isArray(doc.indexEntries)) {
+    doc.indexEntries = [];
+  } else {
+    doc.indexEntries = doc.indexEntries
+      .filter((entry) => entry && Number.isFinite(Number(entry.page)))
+      .map((entry) => ({
+        id: String(entry.id || generateId("index")),
+        title: String(entry.title || `ページ ${entry.page}`),
+        page: Math.max(1, Math.floor(Number(entry.page))),
+        createdAt: entry.createdAt || nowISO()
+      }));
+  }
+
   delete doc.pdfBlob;
-  doc.schemaVersion = 31;
+  doc.schemaVersion = 32;
   return doc;
 }

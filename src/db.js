@@ -121,6 +121,18 @@ export async function dbPutPdfBlob(id, pdfBlob) {
   });
 }
 
+export async function dbPutDocumentBundle(doc, pdfBlob) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_DOCS, STORE_BLOBS], "readwrite");
+    tx.objectStore(STORE_DOCS).put(doc);
+    tx.objectStore(STORE_BLOBS).put({ id: doc.id, pdfBlob });
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error("教材を保存できませんでした。"));
+  });
+}
+
 export async function dbGetPdfBlob(id) {
   const db = await openDB();
   return new Promise((resolve, reject) => {

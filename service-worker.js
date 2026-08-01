@@ -1,15 +1,16 @@
 const CACHE_PREFIX = "pdf-mask-app-";
-const CACHE_NAME = `${CACHE_PREFIX}v33`;
+const CACHE_NAME = `${CACHE_PREFIX}v34`;
 
 const PRECACHE_URLS = [
   "./",
   "./index.html",
-  "./style.css?v=33",
-  "./app.js?v=33",
+  "./style.css?v=34",
+  "./app.js?v=34",
   "./manifest.json",
   "./pdf.mjs",
   "./pdf.worker.mjs",
   "./src/app-core.js",
+  "./src/backup.js",
   "./src/db.js",
   "./src/utils.js"
 ];

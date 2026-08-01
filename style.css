@@ -151,12 +151,25 @@ body,
 }
 
 .secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 46px;
   padding: 0 14px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--panel-2);
   color: var(--text);
+}
+
+.backup-restore-btn {
+  cursor: pointer;
+}
+
+.destructive-btn {
+  color: #ffc7c7;
+  border-color: #6b343c;
+  background: #321f24;
 }
 
 .recent-section {
@@ -205,6 +218,7 @@ body,
 }
 
 .recent-open-btn,
+.recent-backup-btn,
 .recent-delete-btn {
   min-height: 46px;
   padding: 0 14px;
@@ -215,6 +229,12 @@ body,
 .recent-open-btn {
   background: #253042;
   border: 1px solid #344761;
+}
+
+.recent-backup-btn {
+  background: #1f342b;
+  border: 1px solid #315b48;
+  color: #c9f5df;
 }
 
 .recent-delete-btn {
@@ -254,9 +274,13 @@ body,
 
 .viewer-header-row {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 12px;
   align-items: center;
+}
+
+.navigator-toggle-btn {
+  min-width: 64px;
 }
 
 .viewer-header-row.sub {
@@ -272,6 +296,11 @@ body,
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--panel-2);
+}
+
+.header-btn.active {
+  background: linear-gradient(180deg, #2b7fe0, #205fa9);
+  border-color: #4c96eb;
 }
 
 .viewer-title-wrap {
@@ -304,6 +333,235 @@ body,
   color: var(--muted);
   font-size: 12px;
   font-weight: 700;
+}
+
+/* Page navigator */
+
+.navigator-sidebar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 1300;
+  width: min(340px, 88vw);
+  display: flex;
+  flex-direction: column;
+  background: rgba(23, 27, 34, 0.98);
+  border-right: 1px solid var(--border);
+  box-shadow: 18px 0 50px rgba(0, 0, 0, 0.45);
+  transform: translateX(-105%);
+  transition: transform 180ms ease;
+  padding-top: var(--safe-top);
+}
+
+#viewerScreen.sidebar-open .navigator-sidebar {
+  transform: translateX(0);
+}
+
+.navigator-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 14px 14px calc(16px + var(--safe-left));
+  border-bottom: 1px solid var(--border);
+}
+
+.navigator-header h2,
+.navigator-section h3 {
+  margin: 0;
+}
+
+.navigator-header h2 {
+  font-size: 18px;
+}
+
+.navigator-header p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.navigator-close-btn {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  font-size: 26px;
+  line-height: 1;
+}
+
+.navigator-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px calc(12px + var(--safe-right)) calc(24px + var(--safe-bottom)) calc(12px + var(--safe-left));
+}
+
+.navigator-section {
+  padding: 12px 0 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.navigator-section:last-child {
+  border-bottom: 0;
+}
+
+.navigator-section h3 {
+  font-size: 14px;
+}
+
+.navigator-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.navigator-section-heading button,
+.quick-jump-row button {
+  min-height: 38px;
+  padding: 0 11px;
+  border-radius: 10px;
+  background: #253a54;
+  border: 1px solid #365a83;
+  color: #dceeff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.quick-jump-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.quick-jump-row input {
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #10141a;
+  color: var(--text);
+}
+
+.navigator-empty {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.navigator-link-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.navigator-link-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.navigator-link-btn {
+  min-width: 0;
+  min-height: 42px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.navigator-link-btn:disabled {
+  opacity: 0.55;
+}
+
+.navigator-link-btn .link-page {
+  flex: 0 0 auto;
+  color: var(--accent-2);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.navigator-link-btn .link-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.navigator-link-delete {
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 10px;
+  color: #ffb8b8;
+  font-size: 12px;
+}
+
+.sidebar-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 1250;
+  display: none;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+#viewerScreen.sidebar-open .sidebar-backdrop {
+  display: block;
+}
+
+.thumbnail-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.thumbnail-btn {
+  min-width: 0;
+  padding: 7px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.thumbnail-btn.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.22);
+}
+
+.thumbnail-canvas-wrap {
+  width: 100%;
+  aspect-ratio: 0.707;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 7px;
+  background: #fff;
+}
+
+.thumbnail-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.thumbnail-label {
+  display: block;
+  padding-top: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
 }
 
 /* PDF area */
@@ -350,6 +608,21 @@ body,
   border: 1px solid #2b3039;
   overflow: hidden;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.4);
+}
+
+.pdf-page-stage::before {
+  content: "ページ " attr(data-page) " を読み込み中";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 13px;
+  z-index: 1;
+}
+
+.pdf-page-stage.is-rendered::before {
+  display: none;
 }
 
 .pdf-page-canvas {
@@ -645,6 +918,14 @@ body,
 @media (min-width: 900px) {
   .home-header h1 {
     font-size: 36px;
+  }
+
+  #viewerScreen.sidebar-open .sidebar-backdrop {
+    display: none;
+  }
+
+  #viewerScreen.sidebar-open .viewer-body {
+    margin-left: 340px;
   }
 }
 

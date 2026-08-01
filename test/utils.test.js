@@ -26,8 +26,9 @@ test("新規ドキュメントは既存の保存形式を維持する", () => {
     lastModified: 1700000000000
   });
 
-  assert.equal(doc.schemaVersion, 31);
+  assert.equal(doc.schemaVersion, 32);
   assert.deepEqual(doc.pages, {});
+  assert.deepEqual(doc.indexEntries, []);
   assert.equal(doc.lastPage, 1);
   assert.equal(doc.favorite, false);
 });
@@ -60,7 +61,20 @@ test("旧形式の線マスクを現在の形式へ移行して学習データ�
   assert.equal("points" in mask, false);
   assert.equal("pdfBlob" in migrated, false);
   assert.equal(migrated.pages[1].annotations.length, 1);
-  assert.equal(migrated.schemaVersion, 31);
+  assert.deepEqual(migrated.indexEntries, []);
+  assert.equal(migrated.schemaVersion, 32);
+});
+
+test("マイ目次を移行後も保持する", () => {
+  const migrated = migrateDocShape({
+    id: "with-index",
+    pages: {},
+    indexEntries: [{ id: "index-1", title: "重要", page: 3, createdAt: "2026-08-01" }]
+  });
+
+  assert.deepEqual(migrated.indexEntries, [
+    { id: "index-1", title: "重要", page: 3, createdAt: "2026-08-01" }
+  ]);
 });
 
 test("clampは値を指定範囲に収める", () => {

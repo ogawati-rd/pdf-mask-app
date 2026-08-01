@@ -6,8 +6,13 @@ import {
   dbGetPdfBlob,
   migrateLegacyDatabasesIfNeeded,
   dbPutDoc,
-  dbPutPdfBlob
+  dbPutDocumentBundle
 } from "./db.js";
+import {
+  createBackupFilename,
+  createDocumentBackup,
+  parseDocumentBackup
+} from "./backup.js";
 import {
   clamp,
   createEmptyDocState,
@@ -21,7 +26,8 @@ import {
 } from "./utils.js";
 
 const MAX_UNDO = 50;
-const PRELOAD_RADIUS = 2;
+const PRELOAD_RADIUS = 1;
+const RETAIN_RADIUS = 2;
 
 export async function initApp({ pdfjsLib }) {
   const ctx = {
@@ -45,6 +51,7 @@ function getDomRefs() {
     homeScreen: document.getElementById("homeScreen"),
     viewerScreen: document.getElementById("viewerScreen"),
     pdfFileInput: document.getElementById("pdfFileInput"),
+    backupFileInput: document.getElementById("backupFileInput"),
     recentList: document.getElementById("recentList"),
     recentEmpty: document.getElementById("recentEmpty"),
     clearHistoryBtn: document.getElementById("clearHistoryBtn"),
@@ -67,7 +74,20 @@ function getDomRefs() {
     brushSizeInput: document.getElementById("brushSizeInput"),
     brushSizeValue: document.getElementById("brushSizeValue"),
     colorChips: document.getElementById("colorChips"),
-    markTypeChips: document.getElementById("markTypeChips")
+    markTypeChips: document.getElementById("markTypeChips"),
+    navigatorSidebar: document.getElementById("navigatorSidebar"),
+    navigatorContent: document.getElementById("navigatorContent"),
+    sidebarToggleBtn: document.getElementById("sidebarToggleBtn"),
+    sidebarCloseBtn: document.getElementById("sidebarCloseBtn"),
+    sidebarBackdrop: document.getElementById("sidebarBackdrop"),
+    pageJumpInput: document.getElementById("pageJumpInput"),
+    pageJumpBtn: document.getElementById("pageJumpBtn"),
+    addIndexBtn: document.getElementById("addIndexBtn"),
+    customIndexEmpty: document.getElementById("customIndexEmpty"),
+    customIndexList: document.getElementById("customIndexList"),
+    pdfOutlineEmpty: document.getElementById("pdfOutlineEmpty"),
+    pdfOutlineList: document.getElementById("pdfOutlineList"),
+    thumbnailList: document.getElementById("thumbnailList")
   };
 }
 
@@ -96,10 +116,14 @@ function createInitialState() {
     pageViews: new Map(),
     pagesContainer: null,
     pageObserver: null,
+    thumbnailObserver: null,
     undoStack: [],
     scrollRaf: null,
     resizeTimer: null,
-    renderQueue: Promise.resolve()
+    renderQueue: [],
+    queuedPages: new Set(),
+    renderWorkerRunning: false,
+    outlineLoadId: 0
   };
 }
 
@@ -113,19 +137,28 @@ function bindEvents(ctx) {
     dom.pdfFileInput.value = "";
   });
 
+  dom.backupFileInput.addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    await restoreBackupFile(ctx, file);
+    dom.backupFileInput.value = "";
+  });
+
   if (dom.checkUpdateBtn) {
     dom.checkUpdateBtn.addEventListener("click", checkForAppUpdate);
   }
 
   dom.clearHistoryBtn.addEventListener("click", async () => {
-    const ok = confirm("最近開いたPDFの履歴と保存データをすべて削除しますか？");
-    if (!ok) return;
+    const confirmation = prompt(
+      "PDF本体、マスク、印、マイ目次がすべて削除されます。実行する場合は「すべて削除」と入力してください。"
+    );
+    if (confirmation !== "すべて削除") return;
     await dbClearAllDocs();
     await renderRecentList(ctx);
   });
 
   dom.backBtn.addEventListener("click", async () => {
-    await persistDocState(state);
+    await closeCurrentDocument(ctx);
     showHome(ctx);
     await renderRecentList(ctx);
   });
@@ -161,6 +194,17 @@ function bindEvents(ctx) {
     updateMarkUI(ctx);
   });
 
+  dom.sidebarToggleBtn.addEventListener("click", () => {
+    setSidebarOpen(ctx, !dom.viewerScreen.classList.contains("sidebar-open"));
+  });
+  dom.sidebarCloseBtn.addEventListener("click", () => setSidebarOpen(ctx, false));
+  dom.sidebarBackdrop.addEventListener("click", () => setSidebarOpen(ctx, false));
+  dom.pageJumpBtn.addEventListener("click", () => jumpFromInput(ctx));
+  dom.pageJumpInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") jumpFromInput(ctx);
+  });
+  dom.addIndexBtn.addEventListener("click", () => void addCurrentPageToIndex(ctx));
+
   dom.viewerBody.addEventListener("scroll", () => onViewerScroll(ctx), { passive: true });
   window.addEventListener("resize", () => handleResize(ctx));
   window.addEventListener("orientationchange", () => handleResize(ctx));
@@ -185,6 +229,26 @@ function showHome({ dom }) {
 function showViewer({ dom }) {
   dom.homeScreen.classList.remove("active");
   dom.viewerScreen.classList.add("active");
+}
+
+async function closeCurrentDocument(ctx) {
+  const { dom, state } = ctx;
+  await persistDocState(state);
+  setSidebarOpen(ctx, false);
+  state.outlineLoadId += 1;
+  clearPageViews(ctx);
+  await destroyPdfSession(state);
+  cleanupObjectURL(state);
+
+  state.pdfBlob = null;
+  state.currentPdfId = null;
+  state.currentPdfName = "";
+  state.currentPage = 1;
+  state.totalPages = 0;
+  state.docState = null;
+  dom.customIndexList.innerHTML = "";
+  dom.pdfOutlineList.innerHTML = "";
+  dom.thumbnailList.innerHTML = "";
 }
 
 function updateHeader({ dom, state }) {
@@ -242,6 +306,271 @@ function setCreateTool(ctx, tool) {
   updateToolUI(ctx);
 }
 
+function setSidebarOpen(ctx, open) {
+  const { dom } = ctx;
+  dom.viewerScreen.classList.toggle("sidebar-open", open);
+  dom.navigatorSidebar.setAttribute("aria-hidden", String(!open));
+  dom.sidebarToggleBtn.classList.toggle("active", open);
+  if (open) updateNavigatorCurrentPage(ctx);
+  setTimeout(() => handleResize(ctx), 200);
+}
+
+function initializeNavigator(ctx) {
+  const { dom, state } = ctx;
+  dom.pageJumpInput.value = "";
+  dom.pageJumpInput.max = String(state.totalPages);
+  dom.pageJumpInput.placeholder = `1〜${state.totalPages}`;
+  renderCustomIndexList(ctx);
+  createThumbnailList(ctx);
+  updateNavigatorCurrentPage(ctx);
+  void loadPdfOutline(ctx);
+}
+
+function jumpFromInput(ctx) {
+  const pageNum = Number(ctx.dom.pageJumpInput.value);
+  if (!Number.isFinite(pageNum) || pageNum < 1 || pageNum > ctx.state.totalPages) {
+    alert(`1〜${ctx.state.totalPages}のページ番号を入力してください。`);
+    return;
+  }
+  jumpToPage(ctx, Math.floor(pageNum));
+}
+
+function jumpToPage(ctx, pageNum) {
+  const nextPage = clamp(Math.floor(Number(pageNum) || 1), 1, ctx.state.totalPages);
+  ctx.state.currentPage = nextPage;
+  updateHeader(ctx);
+  updateNavigatorCurrentPage(ctx);
+  renderAroundPage(ctx, nextPage, true);
+  scrollToPage(ctx, nextPage, false);
+  void persistDocState(ctx.state);
+  if (window.innerWidth < 900) setSidebarOpen(ctx, false);
+}
+
+function updateNavigatorCurrentPage(ctx) {
+  const { dom, state } = ctx;
+  dom.pageJumpInput.placeholder = `${state.currentPage} / ${state.totalPages || 0}`;
+
+  const previous = dom.thumbnailList.querySelector(".thumbnail-btn.active");
+  previous?.classList.remove("active");
+  const current = dom.thumbnailList.querySelector(
+    `.thumbnail-btn[data-page="${state.currentPage}"]`
+  );
+  current?.classList.add("active");
+}
+
+function renderCustomIndexList(ctx) {
+  const { dom, state } = ctx;
+  const entries = [...(state.docState?.indexEntries || [])]
+    .sort((a, b) => a.page - b.page || String(a.createdAt).localeCompare(String(b.createdAt)));
+
+  dom.customIndexList.innerHTML = "";
+  dom.customIndexEmpty.style.display = entries.length ? "none" : "block";
+
+  entries.forEach((entry) => {
+    const row = document.createElement("div");
+    row.className = "navigator-link-row";
+
+    const link = createNavigatorLink(entry.title, entry.page);
+    link.addEventListener("click", () => jumpToPage(ctx, entry.page));
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "navigator-link-delete";
+    deleteBtn.textContent = "削除";
+    deleteBtn.setAttribute("aria-label", `${entry.title}を目次から削除`);
+    deleteBtn.addEventListener("click", () => void deleteIndexEntry(ctx, entry.id));
+
+    row.append(link, deleteBtn);
+    dom.customIndexList.append(row);
+  });
+}
+
+async function addCurrentPageToIndex(ctx) {
+  if (!ctx.state.docState) return;
+  const title = prompt(
+    "目次に表示する名前を入力してください。",
+    `ページ ${ctx.state.currentPage}`
+  );
+  if (title === null) return;
+  const normalizedTitle = title.trim();
+  if (!normalizedTitle) {
+    alert("目次名を入力してください。");
+    return;
+  }
+
+  ctx.state.docState.indexEntries.push({
+    id: generateId("index"),
+    title: normalizedTitle,
+    page: ctx.state.currentPage,
+    createdAt: nowISO()
+  });
+  await persistDocState(ctx.state);
+  renderCustomIndexList(ctx);
+}
+
+async function deleteIndexEntry(ctx, entryId) {
+  if (!ctx.state.docState) return;
+  const entry = ctx.state.docState.indexEntries.find((item) => item.id === entryId);
+  if (!entry || !confirm(`「${entry.title}」をマイ目次から削除しますか？`)) return;
+  ctx.state.docState.indexEntries = ctx.state.docState.indexEntries
+    .filter((item) => item.id !== entryId);
+  await persistDocState(ctx.state);
+  renderCustomIndexList(ctx);
+}
+
+function createNavigatorLink(title, pageNum, depth = 0) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "navigator-link-btn";
+  button.style.paddingLeft = `${10 + depth * 14}px`;
+
+  const page = document.createElement("span");
+  page.className = "link-page";
+  page.textContent = pageNum ? `P.${pageNum}` : "—";
+
+  const text = document.createElement("span");
+  text.className = "link-title";
+  text.textContent = title || "名称なし";
+
+  button.append(page, text);
+  return button;
+}
+
+async function loadPdfOutline(ctx) {
+  const { dom, state } = ctx;
+  const loadId = ++state.outlineLoadId;
+  const pdfDoc = state.pdfDoc;
+  dom.pdfOutlineList.innerHTML = "";
+  dom.pdfOutlineEmpty.style.display = "block";
+  dom.pdfOutlineEmpty.textContent = "目次を確認中...";
+
+  try {
+    const outline = await pdfDoc.getOutline();
+    if (loadId !== state.outlineLoadId || pdfDoc !== state.pdfDoc) return;
+    if (!outline?.length) {
+      dom.pdfOutlineEmpty.textContent = "このPDFには目次がありません";
+      return;
+    }
+
+    const flatOutline = flattenPdfOutline(outline);
+    const resolved = await Promise.all(
+      flatOutline.map(async (item) => ({
+        ...item,
+        pageNum: await resolveOutlinePage(pdfDoc, item.dest)
+      }))
+    );
+    if (loadId !== state.outlineLoadId || pdfDoc !== state.pdfDoc) return;
+
+    dom.pdfOutlineEmpty.style.display = "none";
+    resolved.forEach((item) => {
+      const button = createNavigatorLink(item.title, item.pageNum, item.depth);
+      if (item.pageNum) {
+        button.addEventListener("click", () => jumpToPage(ctx, item.pageNum));
+      } else {
+        button.disabled = true;
+      }
+      dom.pdfOutlineList.append(button);
+    });
+  } catch (err) {
+    console.error(err);
+    if (loadId === state.outlineLoadId) {
+      dom.pdfOutlineEmpty.textContent = "PDF目次を読み取れませんでした";
+    }
+  }
+}
+
+function flattenPdfOutline(items, depth = 0, result = []) {
+  items.forEach((item) => {
+    result.push({ title: item.title, dest: item.dest, depth });
+    if (item.items?.length) flattenPdfOutline(item.items, depth + 1, result);
+  });
+  return result;
+}
+
+async function resolveOutlinePage(pdfDoc, destination) {
+  if (!destination) return null;
+  const explicitDestination = typeof destination === "string"
+    ? await pdfDoc.getDestination(destination)
+    : destination;
+  const pageReference = explicitDestination?.[0];
+  if (!pageReference) return null;
+  if (Number.isInteger(pageReference)) return pageReference + 1;
+  try {
+    return (await pdfDoc.getPageIndex(pageReference)) + 1;
+  } catch {
+    return null;
+  }
+}
+
+function createThumbnailList(ctx) {
+  const { dom, state } = ctx;
+  if (state.thumbnailObserver) state.thumbnailObserver.disconnect();
+  dom.thumbnailList.innerHTML = "";
+
+  state.thumbnailObserver = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        const button = entry.target;
+        const pageNum = Number(button.dataset.page);
+        const canvas = button.querySelector("canvas");
+        void renderThumbnail(ctx, pageNum, canvas);
+      });
+    },
+    { root: dom.navigatorContent, rootMargin: "280px 0px" }
+  );
+
+  const fragment = document.createDocumentFragment();
+  for (let pageNum = 1; pageNum <= state.totalPages; pageNum += 1) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "thumbnail-btn";
+    button.dataset.page = String(pageNum);
+    button.setAttribute("aria-label", `${pageNum}ページへ移動`);
+
+    const canvasWrap = document.createElement("span");
+    canvasWrap.className = "thumbnail-canvas-wrap";
+    const canvas = document.createElement("canvas");
+    canvas.className = "thumbnail-canvas";
+    canvasWrap.append(canvas);
+
+    const label = document.createElement("span");
+    label.className = "thumbnail-label";
+    label.textContent = `${pageNum} / ${state.totalPages}`;
+
+    button.append(canvasWrap, label);
+    button.addEventListener("click", () => jumpToPage(ctx, pageNum));
+    fragment.append(button);
+    state.thumbnailObserver.observe(button);
+  }
+  dom.thumbnailList.append(fragment);
+}
+
+async function renderThumbnail(ctx, pageNum, canvas) {
+  if (!canvas || canvas.dataset.rendered || canvas.dataset.loading || !ctx.state.pdfDoc) return;
+  canvas.dataset.loading = "true";
+  const pdfDoc = ctx.state.pdfDoc;
+
+  try {
+    const page = await pdfDoc.getPage(pageNum);
+    if (pdfDoc !== ctx.state.pdfDoc) return;
+    const base = page.getViewport({ scale: 1 });
+    const cssWidth = 120;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const viewport = page.getViewport({ scale: (cssWidth / base.width) * dpr });
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    canvas.style.width = `${viewport.width / dpr}px`;
+    canvas.style.height = `${viewport.height / dpr}px`;
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    canvas.dataset.rendered = "true";
+  } catch (err) {
+    console.error(err);
+  } finally {
+    delete canvas.dataset.loading;
+  }
+}
+
 async function renderRecentList(ctx) {
   const { dom } = ctx;
   const docs = (await dbGetAllDocs()).map(migrateDocShape).filter(Boolean);
@@ -282,10 +611,95 @@ async function renderRecentList(ctx) {
       await renderRecentList(ctx);
     });
 
-    actions.append(openBtn, deleteBtn);
+    const backupBtn = document.createElement("button");
+    backupBtn.className = "recent-backup-btn";
+    backupBtn.type = "button";
+    backupBtn.textContent = "バックアップ";
+    backupBtn.addEventListener("click", () => void exportDocumentBackup(doc));
+
+    actions.append(openBtn, backupBtn, deleteBtn);
     item.append(title, meta, actions);
     dom.recentList.append(item);
   });
+}
+
+async function exportDocumentBackup(doc) {
+  try {
+    const pdfBlob = await dbGetPdfBlob(doc.id);
+    if (!pdfBlob) {
+      alert("PDF本体が見つからないため、バックアップできませんでした。");
+      return;
+    }
+
+    const safeDoc = migrateDocShape(deepClone(doc));
+    const backupBlob = createDocumentBackup(safeDoc, pdfBlob);
+    await saveBackupBlob(backupBlob, createBackupFilename(doc.name));
+  } catch (err) {
+    console.error(err);
+    alert("バックアップの作成に失敗しました。");
+  }
+}
+
+async function restoreBackupFile(ctx, file) {
+  try {
+    const { documentState, pdfBlob } = await parseDocumentBackup(file);
+    const restoredDoc = migrateDocShape(deepClone(documentState));
+    const existing = await dbGetDoc(restoredDoc.id);
+
+    if (existing) {
+      const ok = confirm(
+        `「${restoredDoc.name}」はすでに保存されています。バックアップの内容で置き換えますか？`
+      );
+      if (!ok) return;
+    }
+
+    restoredDoc.size = pdfBlob.size;
+    restoredDoc.updatedAt = nowISO();
+    await dbPutDocumentBundle(restoredDoc, pdfBlob);
+    await renderRecentList(ctx);
+    alert(`「${restoredDoc.name}」を復元しました。`);
+  } catch (err) {
+    console.error(err);
+    alert(err?.message || "バックアップの復元に失敗しました。");
+  }
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function saveBackupBlob(blob, filename) {
+  if (typeof File === "function" && typeof navigator.share === "function") {
+    const file = new File([blob], filename, { type: blob.type });
+    let canShareFile = !navigator.canShare;
+    try {
+      if (navigator.canShare) canShareFile = navigator.canShare({ files: [file] });
+    } catch {
+      canShareFile = false;
+    }
+    if (canShareFile) {
+      try {
+        await navigator.share({
+          files: [file],
+          title: `${filename}を保存`,
+          text: "PDF暗記アプリの教材バックアップ"
+        });
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        console.warn("Share sheet unavailable, falling back to download:", err);
+      }
+    }
+  }
+  downloadBlob(blob, filename);
 }
 
 async function handleFileSelect(ctx, file) {
@@ -311,8 +725,7 @@ async function handleFileSelect(ctx, file) {
     existing.lastModified = file.lastModified;
   }
 
-  await dbPutDoc(existing);
-  await dbPutPdfBlob(id, file);
+  await dbPutDocumentBundle(existing, file);
   await openDocState(ctx, existing, file);
   await renderRecentList(ctx);
 }
@@ -334,6 +747,10 @@ async function openDocState(ctx, doc, pdfBlob) {
   cleanupObjectURL(state);
   clearPageViews(ctx);
   state.undoStack = [];
+  state.renderQueue = [];
+  state.queuedPages.clear();
+  state.renderWorkerRunning = false;
+  state.outlineLoadId += 1;
 
   state.docState = migrateDocShape(doc);
   state.currentPdfId = doc.id;
@@ -362,7 +779,8 @@ async function openDocState(ctx, doc, pdfBlob) {
   updateToolUI(ctx);
   await createPageShells(ctx);
   attachPageObserver(ctx);
-  renderAroundPage(ctx, state.currentPage);
+  initializeNavigator(ctx);
+  renderAroundPage(ctx, state.currentPage, true);
 
   requestAnimationFrame(() => {
     scrollToPage(ctx, state.currentPage, false);
@@ -378,12 +796,12 @@ async function createPageShells(ctx) {
   dom.pdfStageWrap.append(container);
 
   const targetWidth = getTargetPageWidth(dom);
+  const samplePage = await state.pdfDoc.getPage(state.currentPage || 1);
+  const sampleViewport = samplePage.getViewport({ scale: 1 });
+  const defaultAspectRatio = sampleViewport.height / sampleViewport.width;
+  const fragment = document.createDocumentFragment();
 
   for (let pageNum = 1; pageNum <= state.totalPages; pageNum += 1) {
-    const page = await state.pdfDoc.getPage(pageNum);
-    const viewport = page.getViewport({ scale: 1 });
-    const aspectRatio = viewport.height / viewport.width;
-
     const stage = document.createElement("div");
     stage.className = "pdf-stage pdf-page-stage";
     stage.dataset.page = String(pageNum);
@@ -398,7 +816,7 @@ async function createPageShells(ctx) {
     annotationLayer.className = "annotation-layer";
 
     stage.append(pdfCanvas, overlayCanvas, annotationLayer);
-    container.append(stage);
+    fragment.append(stage);
 
     const pageView = {
       pageNum,
@@ -408,9 +826,10 @@ async function createPageShells(ctx) {
       annotationLayer,
       pdfCtx: pdfCanvas.getContext("2d", { alpha: false }),
       overlayCtx: overlayCanvas.getContext("2d"),
-      aspectRatio,
+      aspectRatio: defaultAspectRatio,
       rendered: false,
-      rendering: false
+      rendering: false,
+      needsRerender: false
     };
 
     overlayCanvas.addEventListener("pointerdown", (event) => onPointerDown(ctx, event, pageNum), { passive: false });
@@ -421,6 +840,8 @@ async function createPageShells(ctx) {
     state.pageViews.set(pageNum, pageView);
     applyPageStageSize(pageView, targetWidth);
   }
+
+  container.append(fragment);
 }
 
 function attachPageObserver(ctx) {
@@ -434,12 +855,12 @@ function attachPageObserver(ctx) {
       entries.forEach((entry) => {
         if (!entry.isIntersecting) return;
         const pageNum = Number(entry.target.dataset.page);
-        renderAroundPage(ctx, pageNum);
+        renderAroundPage(ctx, pageNum, false);
       });
     },
     {
       root: dom.viewerBody,
-      rootMargin: "900px 0px"
+      rootMargin: "600px 0px"
     }
   );
 
@@ -448,21 +869,85 @@ function attachPageObserver(ctx) {
   });
 }
 
-function renderAroundPage(ctx, centerPage) {
+function renderAroundPage(ctx, centerPage, prioritize = true) {
+  const candidates = [];
   for (let offset = 0; offset <= PRELOAD_RADIUS; offset += 1) {
     const prev = centerPage - offset;
     const next = centerPage + offset;
-    if (prev >= 1) queuePageRender(ctx, prev);
-    if (next <= ctx.state.totalPages && next !== prev) queuePageRender(ctx, next);
+    if (prev >= 1) candidates.push(prev);
+    if (next <= ctx.state.totalPages && next !== prev) candidates.push(next);
+  }
+
+  if (prioritize) {
+    const desired = new Set(candidates);
+    ctx.state.renderQueue = ctx.state.renderQueue.filter((pageNum) => desired.has(pageNum));
+    ctx.state.queuedPages = new Set(ctx.state.renderQueue);
+  }
+
+  candidates.forEach((pageNum, index) => {
+    queuePageRender(ctx, pageNum, prioritize && index === 0);
+  });
+
+  if (prioritize) releaseDistantPages(ctx, centerPage);
+  void processRenderQueue(ctx);
+}
+
+function queuePageRender(ctx, pageNum, priority = false) {
+  const { state } = ctx;
+  const pageView = getPageView(state, pageNum);
+  if (!pageView || pageView.rendered || pageView.rendering || state.queuedPages.has(pageNum)) return;
+
+  if (priority) state.renderQueue.unshift(pageNum);
+  else state.renderQueue.push(pageNum);
+  state.queuedPages.add(pageNum);
+}
+
+async function processRenderQueue(ctx) {
+  const { state } = ctx;
+  if (state.renderWorkerRunning) return;
+  state.renderWorkerRunning = true;
+
+  try {
+    while (state.renderQueue.length && state.pdfDoc) {
+      const pageNum = state.renderQueue.shift();
+      state.queuedPages.delete(pageNum);
+      try {
+        await renderPdfPageIfNeeded(ctx, pageNum);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  } finally {
+    state.renderWorkerRunning = false;
   }
 }
 
-function queuePageRender(ctx, pageNum) {
-  ctx.state.renderQueue = ctx.state.renderQueue
-    .then(() => renderPdfPageIfNeeded(ctx, pageNum))
-    .catch((err) => {
-      console.error(err);
-    });
+function releaseDistantPages(ctx, centerPage) {
+  ctx.state.pageViews.forEach((pageView, pageNum) => {
+    if (
+      Math.abs(pageNum - centerPage) <= RETAIN_RADIUS ||
+      !pageView.rendered ||
+      pageView.rendering
+    ) {
+      return;
+    }
+
+    resetRenderedPage(pageView);
+  });
+}
+
+function resetRenderedPage(pageView) {
+  pageView.stage.classList.remove("is-rendered");
+  pageView.pdfCanvas.width = 0;
+  pageView.pdfCanvas.height = 0;
+  pageView.overlayCanvas.width = 0;
+  pageView.overlayCanvas.height = 0;
+  pageView.pdfCanvas.style.width = "";
+  pageView.pdfCanvas.style.height = "";
+  pageView.overlayCanvas.style.width = "";
+  pageView.overlayCanvas.style.height = "";
+  pageView.annotationLayer.innerHTML = "";
+  pageView.rendered = false;
 }
 
 async function renderPdfPageIfNeeded(ctx, pageNum) {
@@ -476,6 +961,8 @@ async function renderPdfPageIfNeeded(ctx, pageNum) {
     const page = await state.pdfDoc.getPage(pageNum);
     const unscaled = page.getViewport({ scale: 1 });
     const cssWidth = parseFloat(pageView.stage.style.width) || pageView.stage.clientWidth || 320;
+    pageView.aspectRatio = unscaled.height / unscaled.width;
+    applyPageStageSize(pageView, cssWidth);
     const baseScale = cssWidth / unscaled.width;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
@@ -504,9 +991,17 @@ async function renderPdfPageIfNeeded(ctx, pageNum) {
     }).promise;
 
     pageView.rendered = true;
+    pageView.stage.classList.add("is-rendered");
     redrawPageDecorations(ctx, pageNum);
   } finally {
+    const needsRerender = pageView.needsRerender;
+    pageView.needsRerender = false;
     pageView.rendering = false;
+    if (needsRerender) {
+      resetRenderedPage(pageView);
+      queuePageRender(ctx, pageNum, true);
+      void processRenderQueue(ctx);
+    }
   }
 }
 
@@ -530,12 +1025,20 @@ function clearPageViews({ dom, state }) {
     state.pageObserver.disconnect();
     state.pageObserver = null;
   }
+  if (state.thumbnailObserver) {
+    state.thumbnailObserver.disconnect();
+    state.thumbnailObserver = null;
+  }
+  state.renderQueue = [];
+  state.queuedPages.clear();
   state.pageViews.clear();
   state.pagesContainer = null;
   dom.pdfStageWrap.innerHTML = "";
 }
 
 async function destroyPdfSession(state) {
+  state.renderQueue = [];
+  state.queuedPages.clear();
   if (state.pdfLoadingTask) {
     try {
       await state.pdfLoadingTask.destroy();
@@ -1059,9 +1562,10 @@ function onPointerCancel(ctx) {
 function scrollToPage(ctx, pageNum, smooth = true) {
   const pageView = getPageView(ctx.state, pageNum);
   if (!pageView) return;
-  pageView.stage.scrollIntoView({
-    behavior: smooth ? "smooth" : "auto",
-    block: "start"
+  const containerOffset = ctx.state.pagesContainer?.offsetTop || 0;
+  ctx.dom.viewerBody.scrollTo({
+    top: Math.max(0, containerOffset + pageView.stage.offsetTop - 8),
+    behavior: smooth ? "smooth" : "auto"
   });
 }
 
@@ -1069,28 +1573,44 @@ function updateCurrentPageFromScroll(ctx) {
   const { state, dom } = ctx;
   if (!state.pageViews.size) return;
 
-  const viewerRect = dom.viewerBody.getBoundingClientRect();
-  const targetY = viewerRect.top + viewerRect.height * 0.35;
-
+  const targetY = dom.viewerBody.scrollTop + dom.viewerBody.clientHeight * 0.35;
+  const containerOffset = state.pagesContainer?.offsetTop || 0;
+  let low = 1;
+  let high = state.totalPages;
   let bestPage = state.currentPage;
-  let bestDistance = Infinity;
 
-  for (const [pageNum, pageView] of state.pageViews.entries()) {
-    const rect = pageView.stage.getBoundingClientRect();
-    const centerY = rect.top + rect.height / 2;
-    const distance = Math.abs(centerY - targetY);
-
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      bestPage = pageNum;
-    }
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const pageView = getPageView(state, middle);
+    if (!pageView) break;
+    const centerY = containerOffset + pageView.stage.offsetTop + pageView.stage.offsetHeight / 2;
+    bestPage = middle;
+    if (centerY < targetY) low = middle + 1;
+    else high = middle - 1;
   }
+
+  const candidates = [bestPage - 1, bestPage, bestPage + 1]
+    .filter((pageNum) => pageNum >= 1 && pageNum <= state.totalPages);
+  bestPage = candidates.reduce((nearest, pageNum) => {
+    const nearestView = getPageView(state, nearest);
+    const pageView = getPageView(state, pageNum);
+    const nearestDistance = Math.abs(
+      containerOffset + nearestView.stage.offsetTop + nearestView.stage.offsetHeight / 2 - targetY
+    );
+    const pageDistance = Math.abs(
+      containerOffset + pageView.stage.offsetTop + pageView.stage.offsetHeight / 2 - targetY
+    );
+    return pageDistance < nearestDistance ? pageNum : nearest;
+  }, candidates[0] || state.currentPage);
+
+  if (!bestPage) return;
 
   if (bestPage !== state.currentPage) {
     state.currentPage = bestPage;
     updateHeader(ctx);
+    updateNavigatorCurrentPage(ctx);
     void persistDocState(state);
-    renderAroundPage(ctx, bestPage);
+    renderAroundPage(ctx, bestPage, true);
   }
 }
 
@@ -1133,16 +1653,11 @@ function handleResize(ctx) {
     const targetWidth = getTargetPageWidth(ctx.dom);
     ctx.state.pageViews.forEach((pageView) => {
       applyPageStageSize(pageView, targetWidth);
-      pageView.rendered = false;
-      pageView.rendering = false;
-      pageView.pdfCanvas.width = 0;
-      pageView.pdfCanvas.height = 0;
-      pageView.overlayCanvas.width = 0;
-      pageView.overlayCanvas.height = 0;
-      pageView.annotationLayer.innerHTML = "";
+      if (pageView.rendering) pageView.needsRerender = true;
+      else resetRenderedPage(pageView);
     });
 
-    renderAroundPage(ctx, ctx.state.currentPage);
+    renderAroundPage(ctx, ctx.state.currentPage, true);
     scrollToPage(ctx, ctx.state.currentPage, false);
     updateCurrentPageFromScroll(ctx);
   }, 120);
