@@ -1,10 +1,11 @@
-const CACHE_NAME = "pdf-mask-app-v32";
+const CACHE_PREFIX = "pdf-mask-app-";
+const CACHE_NAME = `${CACHE_PREFIX}v33`;
 
-const ASSETS = [
+const PRECACHE_URLS = [
   "./",
   "./index.html",
-  "./style.css?v=32",
-  "./app.js?v=32",
+  "./style.css?v=33",
+  "./app.js?v=33",
   "./manifest.json",
   "./pdf.mjs",
   "./pdf.worker.mjs",
@@ -13,11 +14,17 @@ const ASSETS = [
   "./src/utils.js"
 ];
 
+const PRECACHE_PATHS = new Set(
+  PRECACHE_URLS.map((assetUrl) => new URL(assetUrl, self.location.href).pathname)
+);
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then(() => self.skipWaiting())
   );
-  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
@@ -25,7 +32,7 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys.map((key) => {
-          if (key !== CACHE_NAME) {
+          if (key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME) {
             return caches.delete(key);
           }
           return Promise.resolve();
@@ -49,6 +56,9 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
 
+  // このアプリと同じオリジンの通信だけを扱う。
+  if (url.origin !== self.location.origin) return;
+
   // HTMLナビゲーションは network-first
   if (req.mode === "navigate") {
     event.respondWith(
@@ -65,14 +75,8 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // バージョン付き静的ファイル
-  if (
-    url.pathname.endsWith("/style.css") ||
-    url.pathname.endsWith("/app.js") ||
-    url.pathname.endsWith("/pdf.mjs") ||
-    url.pathname.endsWith("/pdf.worker.mjs") ||
-    url.pathname.endsWith("/manifest.json")
-  ) {
+  // 事前キャッシュした静的ファイルは cache-first。
+  if (PRECACHE_PATHS.has(url.pathname)) {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;
